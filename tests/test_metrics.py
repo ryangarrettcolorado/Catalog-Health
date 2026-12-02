@@ -173,5 +173,62 @@ def test_a_source_is_worth_more_when_its_nearest_overlap_goes():
     base = mx.source_scorecard(md.simulate(weeks=span), md.simulate(weeks=span), 0.20).set_index("key")
     gone = md.simulate({"coverage_boost": {("vendor_a", r): 0.0 for r in md.REGIONS}}, weeks=span)
     without_a = mx.source_scorecard(gone, gone, 0.20).set_index("key")
-    assert without_a.loc["vendor_a", "net_new_usable"] == 0
+    assert "vendor_a" not in without_a.index          # a removed source leaves the portfolio
     assert without_a.loc["vendor_d", "cost_per_net_new_usable"] < 0.25 * base.loc["vendor_d", "cost_per_net_new_usable"]
+
+
+# --------------------------------------------------------------------------
+# What-ifs for the live session
+# --------------------------------------------------------------------------
+SPAN = (md.WEEKS - 25, md.WEEKS)
+
+
+@pytest.fixture(scope="module")
+def base26() -> pd.DataFrame:
+    return md.simulate(weeks=SPAN)
+
+
+def test_sources_removed_together_lose_more_than_one_at_a_time(base26):
+    """Leave-one-out does not add up. Vendor A and Vendor D overlap, so losing both costs more than the sum."""
+    lost = {keys: int(base26["usable"].sum() - md.simulate(md.without(*keys), weeks=SPAN)["usable"].sum())
+            for keys in [("vendor_a",), ("vendor_d",), ("vendor_a", "vendor_d")]}
+    assert lost[("vendor_a", "vendor_d")] > lost[("vendor_a",)] + lost[("vendor_d",)]
+    gone = md.simulate(md.without("vendor_a", "vendor_d"), weeks=SPAN)
+    bits = (1 << md.IDX["vendor_a"]) | (1 << md.IDX["vendor_d"])
+    assert not (gone["sources_mask"] & bits).any()
+
+
+def test_combine_multiplies_boosts_and_joins_regions():
+    both = md.combine(md.without("vendor_c"), {"coverage_boost": {("vendor_c", "EMEA"): 1.5}},
+                      {"withhold_mobile": ["EMEA"]}, {"withhold_mobile": ["North America"]})
+    assert both["coverage_boost"][("vendor_c", "EMEA")] == 0.0
+    assert both["withhold_mobile"] == ["North America", "EMEA"]
+    assert md.combine(md.without("vendor_a"), md.without("vendor_d")) == md.without("vendor_a", "vendor_d")
+    with pytest.raises(ValueError):
+        md.without("vendor_z")
+    with pytest.raises(ValueError):
+        md.simulate({"withhold_mobile": ["Mars"]}, weeks=SPAN)
+
+
+def test_no_emea_mobiles_withholds_only_emea_phone_requests(base26):
+    """Legal stops mobiles in EMEA. Only EMEA phone requests change, and the new withheld ones are not unmet demand."""
+    rule = md.simulate({"withhold_mobile": ["EMEA"]}, weeks=SPAN)
+    hit = (base26["region"] == "EMEA") & (base26["channel"] == "Phone")
+    funnel_cols = ["found", "complete", "usable", "withheld", "reason"]
+    pd.testing.assert_frame_equal(base26.loc[~hit, funnel_cols], rule.loc[~hit, funnel_cols])
+    assert (rule["withheld"] >= base26["withheld"]).all()                 # nothing is un-withheld
+    assert rule.loc[hit, "withheld"].sum() > 5 * base26.loc[hit, "withheld"].sum()
+    assert rule.loc[hit, "usable"].sum() < base26.loc[hit, "usable"].sum()
+    last4 = mx.window(rule, 4)
+    per_row = md.WEIGHT * 4 / last4["week"].nunique()
+    by_hand = sum(1 for u, w in zip(last4["usable"], last4["withheld"]) if not u and not w) * per_row
+    assert mx.segment_table(last4, ["region"])["unmet_requests"].sum() == pytest.approx(by_hand)
+
+
+def test_a_removed_source_leaves_the_scorecard(base26):
+    """Under a what-if without Vendor A, the portfolio has six sources and their spend, not seven."""
+    gone = md.simulate(md.without("vendor_a"), weeks=SPAN)
+    sc = mx.source_scorecard(gone, gone, 0.20)
+    assert "vendor_a" not in set(sc["key"]) and len(sc) == len(md.SOURCES) - 1
+    assert sc["annual_cost"].sum() == pytest.approx(sum(s.annual_cost for s in md.SOURCES) - md.SOURCES[md.IDX["vendor_a"]].annual_cost)
+    assert len(mx.source_scorecard(base26, base26, 0.20)) == len(md.SOURCES)

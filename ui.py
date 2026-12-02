@@ -26,6 +26,17 @@ SCENARIOS = {
     "no_incident": {"no_incident": True},
 }
 
+# What-ifs for a live session. Every page follows the one picked in the sidebar, as if the
+# change had always applied. Add a line here to add one: md.without() removes sources,
+# withhold_mobile stops mobiles in a region, md.combine() joins several.
+NO_CHANGE = "Today, no change"
+WHAT_IFS = {
+    NO_CHANGE: None,
+    "Without Vendor A": md.without("vendor_a"),
+    "Without Vendor C and Vendor D": md.without("vendor_c", "vendor_d"),
+    "Legal: no mobiles in EMEA": {"withhold_mobile": ["EMEA"]},
+}
+
 WINDOWS = {"Last 4 weeks": 4, "Last 13 weeks": 13}
 COMPARISONS = ["vs a year ago", "vs the weeks before"]
 # key, label, the text for "no filter", the values
@@ -41,24 +52,74 @@ FILTERS = [
 # --------------------------------------------------------------------------
 # Data (built once, then shared by every session)
 # --------------------------------------------------------------------------
+def what_if() -> str:
+    """The what-if picked in the sidebar, or NO_CHANGE."""
+    name = st.session_state.get("kept.what_if", NO_CHANGE)
+    return name if name in WHAT_IFS else NO_CHANGE
+
+
+def load_data(today: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(customer requests, a uniform sample of catalog contacts). Both are simulated. today=True ignores the what-if."""
+    return _load_data(NO_CHANGE if today else what_if())
+
+
+def sources() -> list[md.Source]:
+    """The sources in the portfolio under the picked what-if: a source removed in every region is gone."""
+    boost = (WHAT_IFS[what_if()] or {}).get("coverage_boost", {})
+    return [src for src in md.SOURCES if not all(boost.get((src.key, r), 1.0) == 0.0 for r in md.REGIONS)]
+
+
 @st.cache_resource(show_spinner="Building the illustrative audit sample")
-def load_data() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(customer requests, a uniform sample of catalog contacts). Both are simulated."""
-    requests = md.simulate()
-    catalog = md.simulate(demand_weighted=False, weeks=(md.WEEKS - 3, md.WEEKS), rows_per_week=5000)
+def _load_data(name: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    sc = WHAT_IFS[name]
+    requests = md.simulate(sc)
+    catalog = md.simulate(sc, demand_weighted=False, weeks=(md.WEEKS - 3, md.WEEKS), rows_per_week=5000)
     return requests, catalog
 
 
+def load_scenarios(today: bool = False) -> dict[str, float]:
+    """Usable contacts a year that each investment scenario adds, on top of the picked what-if."""
+    return _load_scenarios(NO_CHANGE if today else what_if())
+
+
 @st.cache_resource(show_spinner="Running the what-if simulations")
-def load_scenarios() -> dict[str, float]:
-    """Usable contacts a year that each what-if adds, from a second run with the same random draws."""
+def _load_scenarios(name: str) -> dict[str, float]:
     span = (md.WEEKS - SCORE_WEEKS + 1, md.WEEKS)
-    base = md.simulate(weeks=span)
-    return {name: mx.scenario_gain(base, md.simulate(sc, weeks=span)) for name, sc in SCENARIOS.items()}
+    base_sc = WHAT_IFS[name]
+    base = md.simulate(base_sc, weeks=span)
+    return {key: mx.scenario_gain(base, md.simulate(md.combine(base_sc, sc), weeks=span))
+            for key, sc in SCENARIOS.items()}
+
+
+def what_if_summary(name: str) -> str:
+    """One sentence for the screen: what the picked what-if does to the headline, last 4 weeks."""
+    now, then = (mx.window(_load_data(n)[0], 4) for n in (name, NO_CHANGE))
+    f1, f0 = mx.funnel(now), mx.funnel(then)
+    boost = (WHAT_IFS[name] or {}).get("coverage_boost", {})
+    gone = [src for src in md.SOURCES if all(boost.get((src.key, r), 1.0) == 0.0 for r in md.REGIONS)]
+    saved = sum(src.annual_cost for src in gone)
+    money = f" Source spend falls by ${saved / 1e6:.2f}M a year." if saved else ""
+    return (f"What-if: {name}. Every page shows the year as if this had always applied. "
+            f"Last 4 weeks against today: usable yield {rate(f0.yield_rate)} to {rate(f1.yield_rate)} per 100 requests, "
+            f"wrong contacts delivered {rate(f0.wrong_rate)} to {rate(f1.wrong_rate)} per 100, "
+            f"withheld {pct(then['withheld'].mean())} to {pct(now['withheld'].mean())}.{money}")
+
+
+def what_if_note(name: str, page: str) -> str:
+    """The what-if line for a page. Investments is written for today's sources, so it says so."""
+    if page == "investments":
+        return (f"What-if: {name}. This page shows the plan for today's sources. "
+                "The what-if shows on every other page.")
+    return what_if_summary(name)
+
+
+def load_overlap(today: bool = False) -> pd.DataFrame:
+    """For each source: its cost per net-new usable contact when its nearest overlap is gone."""
+    return _load_overlap(NO_CHANGE if today else what_if())
 
 
 @st.cache_resource(show_spinner="Running the merge again without each source")
-def load_overlap() -> pd.DataFrame:
+def _load_overlap(name: str) -> pd.DataFrame:
     """
     For each source: its cost per net-new usable contact when its nearest overlap is gone.
 
@@ -67,13 +128,17 @@ def load_overlap() -> pd.DataFrame:
     raises its net-new usable contacts the most. That other source is its nearest overlap.
     """
     span = (md.WEEKS - SCORE_WEEKS + 1, md.WEEKS)
-    base = mx.source_scorecard(md.simulate(weeks=span), md.simulate(weeks=span), 1.0).set_index("key")
+    base_sc = WHAT_IFS[name]
+    today = md.simulate(base_sc, weeks=span)
+    base = mx.source_scorecard(today, today, 1.0).set_index("key")
     best: dict[str, dict] = {}
     for other in md.SOURCES:
-        run = md.simulate({"coverage_boost": {(other.key, r): 0.0 for r in md.REGIONS}}, weeks=span)
+        if other.key not in base.index:
+            continue                         # already gone in this what-if
+        run = md.simulate(md.combine(base_sc, md.without(other.key)), weeks=span)
         sc = mx.source_scorecard(run, run, 1.0).set_index("key")
         for src in md.SOURCES:
-            if src.key == other.key:
+            if src.key == other.key or src.key not in sc.index:
                 continue
             net = float(sc.loc[src.key, "net_new_usable"])
             if src.key not in best or net > best[src.key]["net_without"]:

@@ -34,15 +34,15 @@ with st.expander("Assumptions. Change them and the page follows"):
             ui.sticky(col.number_input, label, low, high, key=key, default=default, step=step, format=fmt)
 value, cost_check, fix_rate, distinct, cost_b, cost_c, cost_gate, cost_audit = (st.session_state[f"kept.{key}"] for key, *_ in INPUTS)
 
-df = ui.load_data()[0]
-gains = ui.load_scenarios()
+df = ui.load_data(today=True)[0]
+gains = ui.load_scenarios(today=True)
 d26, recent = mx.window(df, ui.SCORE_WEEKS), mx.window(df, 4)
 tiers = mx.refresh_tiers(d26, distinct * 1e6, 4, cost_check, fix_rate)
 sc = mx.source_scorecard(d26, recent, value)
 vd = sc[sc["key"] == "vendor_d"].iloc[0]
 va = sc[sc["key"] == "vendor_a"].iloc[0]
 incident_m = gains["no_incident"] / 1e6 * ui.SCORE_WEEKS / 52      # usable contacts lost so far, millions
-ov_d = ui.load_overlap().set_index("key").loc["vendor_d"]
+ov_d = ui.load_overlap(today=True).set_index("key").loc["vendor_d"]
 by_region = mx.segment_table(recent, ["region"]).set_index("region")["unmet_requests"]
 emea_rank = int(by_region.rank(ascending=False)["EMEA"])
 emea_place = {1: "the largest", 2: "the second-largest", 3: "the third-largest"}.get(emea_rank, "a large")

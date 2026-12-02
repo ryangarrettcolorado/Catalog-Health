@@ -105,3 +105,20 @@ def test_chart_tables_switch(app):
         go(app, page)
     go(app, "overview")
     app.toggle[0].set_value(False).run()
+
+
+WHAT_IFS = ["Without Vendor A", "Without Vendor C and Vendor D", "Legal: no mobiles in EMEA"]
+
+
+@pytest.mark.parametrize("what_if", WHAT_IFS)
+def test_every_page_renders_under_each_what_if(what_if):
+    """The live-session what-ifs: every page follows the one picked, and says so on screen."""
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=240)
+    at.session_state["kept.what_if"] = what_if
+    at.run()
+    assert not at.exception, [e.message for e in at.exception]
+    for page in PAGES:
+        go(at, page)
+        assert any(f"What-if: {what_if}." in b for b in html(at)), page
+        assert any("kit-sidenote" in h.value for h in at.sidebar.get("html")), page
+        assert not any("kit-sidenote" in h.value for h in at.main.get("html")), page

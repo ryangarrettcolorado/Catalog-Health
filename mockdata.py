@@ -230,6 +230,34 @@ def _coverage_table(scenario: dict) -> np.ndarray:
     return table
 
 
+def without(*keys: str) -> dict:
+    """A what-if with these sources gone in every region, for example without("vendor_a", "vendor_d")."""
+    unknown = set(keys) - set(SOURCE_KEYS)
+    if unknown:
+        raise ValueError(f"Unknown source keys: {sorted(unknown)}. Use one of {SOURCE_KEYS}.")
+    return {"coverage_boost": {(k, r): 0.0 for k in keys for r in REGIONS}}
+
+
+def combine(*scenarios: dict | None) -> dict:
+    """
+    One what-if from several. Coverage multipliers for the same (source, region) multiply,
+    withheld regions add up, and any other key takes the last value given.
+    """
+    out: dict = {}
+    for sc in scenarios:
+        for key, value in (sc or {}).items():
+            if key == "coverage_boost":
+                boost = dict(out.get(key, {}))
+                for cell, mult in value.items():
+                    boost[cell] = boost.get(cell, 1.0) * mult
+                out[key] = boost
+            elif key == "withhold_mobile":
+                out[key] = sorted(set(out.get(key, ())) | set(value), key=REGIONS.index)
+            else:
+                out[key] = value
+    return out
+
+
 def simulate(scenario: dict | None = None, *, demand_weighted: bool = True,
              weeks: tuple[int, int] = (1, WEEKS), rows_per_week: int = ROWS_PER_WEEK,
              seed: int = SEED) -> pd.DataFrame:
@@ -237,7 +265,11 @@ def simulate(scenario: dict | None = None, *, demand_weighted: bool = True,
     Build the audited request sample.
 
     scenario           optional what-if, for example
-                       {"coverage_boost": {("contributor", "EMEA"): 1.5}} or {"no_incident": True}.
+                       {"coverage_boost": {("contributor", "EMEA"): 1.5}}, {"no_incident": True},
+                       without("vendor_a", "vendor_d"), or {"withhold_mobile": ["EMEA"]}.
+                       withhold_mobile: in these regions no mobile number may be served. A phone
+                       request falls back to a desk line; with no desk line, it is withheld.
+                       Use combine() to apply several at once.
                        Scenarios reuse the same random draws, so any difference in
                        the result comes from the change itself.
     demand_weighted    True: rows are customer requests (popular contacts appear more often).
@@ -344,22 +376,36 @@ def simulate(scenario: dict | None = None, *, demand_weighted: bool = True,
     has_title = d["u_title"] < TITLE_FILL
     catch_all = d["u_catch"] < CATCH_ALL_SHARE
     withheld_draw = d["u_withheld"] < np.array(WITHHELD_SHARE)[region]
+    blocked = scenario.get("withhold_mobile", ())
+    unknown = set(blocked) - set(REGIONS)
+    if unknown:
+        raise ValueError(f"Unknown regions in withhold_mobile: {sorted(unknown)}. Use one of {REGIONS}.")
+    mobile_block = np.isin(region, [REGIONS.index(r) for r in blocked])   # no mobile may be served here
     engaged = d["u_eng"] < (0.03 + 0.62 * (1 - pop_rank) ** 1.5)   # a customer emailed this contact lately
     lag_eng = d["e_eng"] * ENGAGEMENT_LAG_MONTHS
 
     def merge(active: np.ndarray) -> dict:
         """Build the catalog record from the active sources and score it against the truth."""
         any_source = active.any(axis=1)
-        withheld = any_source & withheld_draw
-        found = any_source & ~withheld
 
         # Employer and title: the most recently stamped record wins.
         emp_src = _argmin_where(lag_stamp, active)
-        emp_ok = _take(src_emp_ok, emp_src) & found
-        title_ok = _take(src_title_ok, emp_src) & found & has_title
         # Did the winning record really observe the person after the last change?
         change_seen = _take(lag_true, emp_src, np.inf) < t_emp
         role_change_seen = _take(lag_true, emp_src, np.inf) < t_title
+
+        # Phone candidates. A desk line from before a seen job change is dropped. Where
+        # mobiles may not be served, only desk lines are left; a phone request with a
+        # mobile and no desk line is withheld, not counted as a missing channel.
+        phone_cand = active & src_has_phone & (src_is_mobile | ~change_seen[:, None] | (lag_true < t_emp[:, None]))
+        servable = phone_cand & ~(mobile_block[:, None] & src_is_mobile)
+        mobile_only = wants_phone & phone_cand.any(axis=1) & ~servable.any(axis=1)
+        phone_cand = servable
+
+        withheld = any_source & (withheld_draw | mobile_only)
+        found = any_source & ~withheld
+        emp_ok = _take(src_emp_ok, emp_src) & found
+        title_ok = _take(src_title_ok, emp_src) & found & has_title
 
         # Email: freshest source that has one. If the job change was seen, older
         # emails fail the domain check and are dropped.
@@ -372,8 +418,7 @@ def simulate(scenario: dict | None = None, *, demand_weighted: bool = True,
         bounced_out = has_email & ~email_works & engaged & (lag_eng < t_emp) & ~catch_all
         has_email = has_email & ~bounced_out
 
-        # Phone: by source priority. A desk line from before a seen job change is dropped.
-        phone_cand = active & src_has_phone & (src_is_mobile | ~change_seen[:, None] | (lag_true < t_emp[:, None]))
+        # Phone: by source priority, from the candidates above.
         phone_src = _argmin_where(np.broadcast_to(phone_rank, active.shape), phone_cand)
         has_phone = (phone_src >= 0) & found
         phone_works = _take(src_phone_ok, phone_src) & has_phone

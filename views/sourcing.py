@@ -112,7 +112,13 @@ for i, r in enumerate(sc.itertuples()):
                                                f"adds {r.helps / 1e6:.1f}, breaks {r.harms / 1e6:.1f}"),
         accuracy_col: accuracy})
 numeric = ("$ per net-new usable", overlap_col, "Net-new usable, M a year", accuracy_col)
-d_row = sc[sc["key"] == "vendor_d"].iloc[0]
+# The worked example: Vendor D, or under a what-if without it, the source with the highest finite cost.
+d_key = "vendor_d" if "vendor_d" in set(sc["key"]) else str(
+    sc.loc[sc["cost_per_net_new_usable"].replace(float("inf"), float("nan")).idxmax(), "key"])
+d_row = sc[sc["key"] == d_key].iloc[0]
+d_overlap = overlap.loc[d_key, "overlap"].split(" (")[0]
+d_then = ("so it is the alternative in that renewal: renegotiate first, then decide. " if d_key == "vendor_d"
+          else "so its value depends on what else stays: decide sources together, not one at a time. ")
 st.html(
     kit.section("Source scorecard", f"Last {ui.SCORE_WEEKS} weeks, scaled to a year. The unit is a delivery, not a distinct "
                                     "person: a contact that customers ask for often counts more. Illustrative data.")
@@ -121,8 +127,8 @@ st.html(
     + kit.note("Three limits of the call. 1. It holds for one removal at a time. “Without its nearest overlap” removes the one "
                "other source that hides most of this source's value, and runs the merge again. "
                f"{d_row['source'].split(' (')[0]} costs {ui.dollars(d_row['cost_per_net_new_usable'])} today and "
-               f"{ui.dollars(overlap.loc['vendor_d', 'cost_without'])} without {overlap.loc['vendor_d', 'overlap'].split(' (')[0]}, "
-               "so it is the alternative in that renewal: renegotiate first, then decide. "
+               f"{ui.dollars(overlap.loc[d_key, 'cost_without'])} without {d_overlap}, "
+               f"{d_then}"
                f"2. It comes from a sample. The small line under each cost is its 95% range. The range for {d_row['source'].split(' (')[0]} rests on {int(d_row['sample_rows'])} net "
                "sampled rows; a call whose range crosses a line needs a second look. "
                f"3. It follows the assumed value. {flip_text(flips[0])} {flip_text(flips[1])}")
@@ -154,9 +160,11 @@ with left:
         .rename(columns={"segment": split, "n_usable": "Usable contacts in the sample"}),
         note="Sources are sorted by their largest cell. Darker is a larger loss."))
 with right:
-    labels = [src.label for src in md.SOURCES]
+    labels = [src.label for src in ui.sources()]
+    if st.session_state.get("kept.dep_remove") not in labels:          # a what-if removed the last pick
+        st.session_state["kept.dep_remove"] = cheapest["source"]
     what_if = ui.sticky(st.selectbox, "Remove a source", labels, key="dep_remove", default=cheapest["source"])
-    src = next(src for src in md.SOURCES if src.label == what_if)
+    src = next(src for src in ui.sources() if src.label == what_if)
     without = float(mx.usable_without(d26, src.key).mean())
     today = float(d26["usable"].mean())
     st.html(kit.grid([

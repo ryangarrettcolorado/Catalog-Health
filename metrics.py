@@ -526,6 +526,8 @@ def source_scorecard(d: pd.DataFrame, recent: pd.DataFrame, value_per_usable: fl
     for src in md.SOURCES:
         bit = _bit(src.key)
         has = (d["sources_mask"] & bit) > 0
+        if not has.any():
+            continue                         # removed in a what-if: no cost, no row
         helps = ((d["helps_mask"] & bit) > 0).sum() * per_year
         harms = ((d["harms_mask"] & bit) > 0).sum() * per_year
         net = helps - harms

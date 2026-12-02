@@ -119,7 +119,7 @@ all_now = mx.funnel(last4)
 cells = mx.segment_table(last4, ["region", "company_size"])
 smallest = cells.loc[cells["n"].idxmin()]
 apac_share = float((last4["region"] == "APAC").mean())
-spend = sum(src.annual_cost for src in md.SOURCES)
+spend = sum(src.annual_cost for src in ui.sources())
 audit_cost = rows_week * 52 * cost_row
 st.html(kit.grid([
     kit.metric("Headline, 4 weeks", f"±{100 * mx.audit_precision(rows_week, 4, 1.0, all_now.yield_rate):.1f}", unit="pts",

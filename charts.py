@@ -173,7 +173,7 @@ def cost_chart(options: pd.DataFrame, value_per_usable: float, palette: dict[str
     palette maps each kind to a chart token, in legend order. A bar longer than cap is cut at the edge.
     """
     d = options.sort_values("cost", ascending=True).copy()
-    cap = cap or float(d["cost"].replace(np.inf, np.nan).max()) * 1.25
+    cap = cap or max(float(d["cost"].replace(np.inf, np.nan).max()), value_per_usable) * 1.25
     d["shown"] = d["cost"].clip(upper=cap)
     d["label"] = d["cost"].map(lambda v: "no gain" if not np.isfinite(v) else f"${v:.3f}" if v < 0.1 else f"${v:.2f}")
     order = d["name"].tolist()

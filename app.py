@@ -51,7 +51,14 @@ with st.sidebar:
             st.html(kit.nav_group(group))
         with st.container(key=f"nav-{key}"):
             st.page_link(pages[key], label=title, width="stretch")
+    # A what-if for the live session: every page follows it. The list is WHAT_IFS in ui.py.
+    st.html(kit.nav_group("What-if"))
+    ui.sticky(st.selectbox, "What-if", list(ui.WHAT_IFS), key="what_if", default=ui.NO_CHANGE,
+              label_visibility="collapsed")
     st.html(f'<p class="kit-sidenote">A candidate case study by {kit.esc(kit.AUTHOR)} for Apollo.io. '
             "Every number is simulated.</p>")
+
+if ui.what_if() != ui.NO_CHANGE:
+    st.html(kit.note(ui.what_if_note(ui.what_if(), current)))
 
 page.run()
