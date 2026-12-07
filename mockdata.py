@@ -371,7 +371,9 @@ def simulate(scenario: dict | None = None, *, demand_weighted: bool = True,
     mobile_ok = d["u_phone_ok"] < np.clip(0.93 - 0.006 * lag_true, 0.5, 1.0)   # numbers churn slowly
     desk_ok = (lag_true < t_emp[:, None]) & (d["u_phone_ok"] < 0.90)           # desk lines die with the job
     src_phone_ok = src_has_phone & np.where(src_is_mobile, mobile_ok, desk_ok)
-    phone_rank = np.array([PHONE_PRIORITY.index(k) for k in SOURCE_KEYS], dtype=float)
+    # a source that is not in PHONE_PRIORITY (a new one) ranks last
+    phone_rank = np.array([PHONE_PRIORITY.index(k) if k in PHONE_PRIORITY else len(PHONE_PRIORITY) for k in SOURCE_KEYS],
+                          dtype=float)
 
     has_title = d["u_title"] < TITLE_FILL
     catch_all = d["u_catch"] < CATCH_ALL_SHARE
@@ -550,8 +552,8 @@ def guardrails() -> pd.DataFrame:
         "target": ["7 days or less", "100%", "0"],
         "what_it_means": [
             "Days from an opt-out or deletion request to removal from every surface. "
-            "The legal ceiling is far looser than the target (for example the 45-day cycle of "
-            "California's deletion platform), so the target is ours.",
+            "The legal ceiling is far looser than the target (for example the cycle of "
+            "California's deletion platform: 45 days, and 30 days from 1 January 2027), so the target is ours.",
             "Share of served field values that carry their source, lawful basis, and licence terms. "
             "Without it, a cut vendor cannot be purged and a deletion request cannot be proved.",
             "Field values still served after the licence that supplied them ended.",
