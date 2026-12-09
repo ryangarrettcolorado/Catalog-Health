@@ -126,27 +126,15 @@ def _load_overlap(name: str) -> pd.DataFrame:
     Leave-one-out is valid for one removal at a time. So this removes each other source in turn
     (a second run with the same random draws), scores the source again, and keeps the removal that
     raises its net-new usable contacts the most. That other source is its nearest overlap.
+
+    The runs are full simulations cut to the scoring window, like the page's own data. A run of
+    only the last 26 weeks draws other random numbers, so it would be a different sample.
     """
-    span = (md.WEEKS - SCORE_WEEKS + 1, md.WEEKS)
     base_sc = WHAT_IFS[name]
-    today = md.simulate(base_sc, weeks=span)
-    base = mx.source_scorecard(today, today, 1.0).set_index("key")
-    best: dict[str, dict] = {}
-    for other in md.SOURCES:
-        if other.key not in base.index:
-            continue                         # already gone in this what-if
-        run = md.simulate(md.combine(base_sc, md.without(other.key)), weeks=span)
-        sc = mx.source_scorecard(run, run, 1.0).set_index("key")
-        for src in md.SOURCES:
-            if src.key == other.key or src.key not in sc.index:
-                continue
-            net = float(sc.loc[src.key, "net_new_usable"])
-            if src.key not in best or net > best[src.key]["net_without"]:
-                best[src.key] = dict(key=src.key, overlap=other.label, net_without=net,
-                                     cost_without=float(sc.loc[src.key, "cost_per_net_new_usable"]))
-    out = pd.DataFrame(best.values())
-    out["net_today"] = out["key"].map(base["net_new_usable"])
-    return out
+    today = mx.window(_load_data(name)[0], SCORE_WEEKS)
+    present = mx.source_scorecard(today, today, 1.0)["key"]
+    reruns = {key: mx.window(md.simulate(md.combine(base_sc, md.without(key))), SCORE_WEEKS) for key in present}
+    return mx.nearest_overlap(today, reruns)
 
 
 def rows_as_csv(d: pd.DataFrame) -> bytes:
