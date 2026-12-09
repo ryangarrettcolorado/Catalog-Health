@@ -232,3 +232,49 @@ def test_a_removed_source_leaves_the_scorecard(base26):
     assert "vendor_a" not in set(sc["key"]) and len(sc) == len(md.SOURCES) - 1
     assert sc["annual_cost"].sum() == pytest.approx(sum(s.annual_cost for s in md.SOURCES) - md.SOURCES[md.IDX["vendor_a"]].annual_cost)
     assert len(mx.source_scorecard(base26, base26, 0.20)) == len(md.SOURCES)
+
+
+def test_a_removed_source_leaves_the_dependence_grid(base26):
+    """Under a what-if without Vendor A, the grid of who depends on whom has no row of zeros for Vendor A."""
+    gone = md.simulate(md.without("vendor_a"), weeks=SPAN)
+    for by in ("region", "channel"):
+        dep = mx.source_dependence(gone, by)
+        assert "vendor_a" not in set(dep["key"])
+        assert set(dep["key"]) == {s.key for s in md.SOURCES} - {"vendor_a"}
+        assert set(mx.source_dependence(base26, by)["key"]) == {s.key for s in md.SOURCES}
+
+
+# --------------------------------------------------------------------------
+# Added after the Dec 8 review: the overlap column scores the page's own rows
+# --------------------------------------------------------------------------
+def test_the_nearest_overlap_scores_the_same_rows_as_the_scorecard(df):
+    """
+    The Sourcing page scores the last 26 weeks of the full run. The overlap column used a separate
+    26-week simulation, which draws other random numbers: a different sample, so the two columns
+    disagreed (Vendor D's net-new usable differed by about 15%). Now both read the same rows.
+    """
+    d26 = mx.window(df, 26)
+    page = mx.source_scorecard(d26, d26, 0.20).set_index("key")
+    short_run = md.simulate(weeks=SPAN)
+    assert not np.isclose(mx.source_scorecard(short_run, short_run, 0.20).set_index("key").loc["vendor_d", "net_new_usable"],
+                          page.loc["vendor_d", "net_new_usable"])          # why a short run is not the page's sample
+
+    reruns = {key: mx.window(md.simulate(md.without(key)), 26) for key in md.SOURCE_KEYS}
+    ov = mx.nearest_overlap(d26, reruns).set_index("key")
+    assert np.allclose(ov["net_today"], page.loc[ov.index, "net_new_usable"])
+    assert ov.loc["vendor_d", "overlap"] == md.SOURCE_LABELS["vendor_a"]
+    without_a = mx.source_scorecard(reruns["vendor_a"], reruns["vendor_a"], 0.20).set_index("key")
+    assert ov.loc["vendor_d", "cost_without"] == pytest.approx(without_a.loc["vendor_d", "cost_per_net_new_usable"])
+    assert ov.loc["vendor_d", "cost_without"] < 0.25 * page.loc["vendor_d", "cost_per_net_new_usable"]
+
+    with pytest.raises(ValueError):                    # a run over other rows is refused, not scored
+        mx.nearest_overlap(d26, {"vendor_a": md.simulate(md.without("vendor_a"), weeks=SPAN)})
+
+
+def test_the_sourcing_page_overlap_matches_its_scorecard(df):
+    """The cached loader behind the Sourcing and Investments pages, against the page's own scorecard."""
+    import ui
+    d26 = mx.window(df, ui.SCORE_WEEKS)
+    page = mx.source_scorecard(d26, d26, 0.20).set_index("key")
+    ov = ui.load_overlap(today=True).set_index("key")
+    assert np.allclose(ov["net_today"], page.loc[ov.index, "net_new_usable"])

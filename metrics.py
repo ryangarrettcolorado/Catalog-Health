@@ -579,12 +579,46 @@ def call_flips(d: pd.DataFrame, recent: pd.DataFrame, value_per_usable: float, f
     return out
 
 
+def nearest_overlap(today: pd.DataFrame, reruns: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """
+    For each source: its cost per net-new usable contact when its nearest overlap is gone.
+
+    today    the scoring window, the same rows that source_scorecard() scores on the page.
+    reruns   source key -> the same window from a run without that source (same random draws).
+
+    Every frame must cover the same weeks and rows as today. A shorter simulation is a
+    different sample, not a window of this one, so its numbers do not match the scorecard.
+    The nearest overlap is the removal that raises the source's net-new usable contacts the most.
+    """
+    base = source_scorecard(today, today, 1.0).set_index("key")
+    for key, run in reruns.items():
+        if len(run) != len(today) or not run["week"].equals(today["week"]):
+            raise ValueError(f"the run without {key} covers other rows than the scoring window")
+    best: dict[str, dict] = {}
+    for other, run in reruns.items():
+        if other not in base.index:
+            continue                         # already gone in this what-if
+        sc = source_scorecard(run, run, 1.0).set_index("key")
+        for key in sc.index:
+            if key == other:
+                continue
+            net = float(sc.loc[key, "net_new_usable"])
+            if key not in best or net > best[key]["net_without"]:
+                best[key] = dict(key=key, overlap=md.SOURCE_LABELS[other], net_without=net,
+                                 cost_without=float(sc.loc[key, "cost_per_net_new_usable"]))
+    out = pd.DataFrame(best.values())
+    out["net_today"] = out["key"].map(base["net_new_usable"])
+    return out
+
+
 def source_dependence(d: pd.DataFrame, by: str = "region") -> pd.DataFrame:
-    """Share of each segment's usable contacts that would be lost without each source."""
+    """Share of each segment's usable contacts that would be lost without each source.
+    A source that is in no row (removed in a what-if) has no row here."""
+    present = [src for src in md.SOURCES if ((d["sources_mask"] & _bit(src.key)) > 0).any()]
     rows = []
     for seg, g in d.groupby(by, observed=True):
         usable = g["usable"].sum()
-        for src in md.SOURCES:
+        for src in present:
             lost = ((g["helps_mask"] & _bit(src.key)) > 0).sum()
             rows.append(dict(segment=str(seg), source=src.label, key=src.key,
                              share_lost=lost / usable if usable else float("nan"), n_usable=int(usable)))
